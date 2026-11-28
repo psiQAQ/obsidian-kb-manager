@@ -141,7 +141,7 @@ class SourceDiff extends ItemView {
 				el.createEl('p',{text:message});
 				return;
 			}
-			if(before && after && preview && pref.hunkCommands && !lib.identity?.archived){
+			if(before && after && preview && !preview.restrictions.some(item=>item.kind==='submodule') && pref.hunkCommands && !lib.identity?.archived){
 				const hunks=patch.hunks;
 				const controls=el.createEl('details');
 				controls.createEl('summary',{text:p.t('差异块','Hunks')+' ('+hunks.length+')'});

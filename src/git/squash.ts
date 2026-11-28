@@ -1,6 +1,7 @@
 import { gitResult } from './network-native.ts';
 import { readCommit } from './repository.ts';
 import { previewVersion } from './versions.ts';
+import {commitRestriction,restrictionMessage} from './worktree.ts';
 import { tr } from '../i18n.ts';
 import { checkedIdentityArgs } from './identity.ts';
 import type { GitIdentity } from './identity.ts';
@@ -8,7 +9,9 @@ import type { GitIdentity } from './identity.ts';
 export interface SquashPlan {head:string;branch:string;base:string;identity:GitIdentity;commits:{oid:string;message:string}[]}
 
 export async function squashPreview(dir:string,base:string):Promise<SquashPlan>{
-	const {branch,head,changes,identity}=await previewVersion(dir);
+	const {branch,head,changes,identity,restrictions}=await previewVersion(dir);
+	const blocked=commitRestriction(restrictions);
+	if(blocked)throw new Error(restrictionMessage(blocked));
 	if(changes.length)throw new Error(tr('压缩前请处理工作区与暂存区','Commit or store working and staged changes before squashing'));
 	if(!/^[0-9a-f]{40}$/u.test(base))throw new Error(tr('上游提交无效','Invalid upstream commit'));
 	const commits:SquashPlan['commits']=[];

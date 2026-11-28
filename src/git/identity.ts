@@ -4,6 +4,7 @@ import { digest, statIfPresent } from '../fs/vault.ts';
 import { tr } from '../i18n.ts';
 import { gitResult } from './network-native.ts';
 import { updateConfig } from './network-config.ts';
+import {restrictionMessage} from './worktree.ts';
 
 export interface GitIdentity { name:string; email:string }
 export interface IdentityValue { scope:string; origin:string; value:string; direct:boolean }
@@ -103,6 +104,10 @@ export async function writeRepositoryIdentity(dir:string,preview:IdentityPreview
 	const changes=repositoryIdentityChanges(preview,draft);
 	for(const key of changes)validateField(draft[key]);
 	if(!changes.length)return;
+	// Identity editing also works on detached or conflicted branches. Only check the submodule boundary here.
+	const index=await gitResult(dir,['ls-files','--stage','-z']);
+	const gitlink=index.stdout.toString('utf8').split('\0').find(row=>row.startsWith('160000 '));
+	if(gitlink)throw new Error(restrictionMessage({kind:'submodule',path:gitlink.slice(gitlink.indexOf('\t')+1)}));
 	await updateConfig(dir,preview.config,async shadow=>{
 		for(const key of changes){
 			const file=join(shadow.gitdir,'config'),next=draft[key].trim(),field='user.'+key;

@@ -1,4 +1,5 @@
-import { guardGit } from './guard.ts';
+import { guardGit,inspectWorktree } from './guard.ts';
+import {within} from './worktree.ts';
 import { gitResult } from './network-native.ts';
 import { headOid, readCommit } from './repository.ts';
 
@@ -97,10 +98,12 @@ export async function snapshotHistory(dir:string,scope:HistoryScope|boolean='cur
 }
 
 export async function historyWorktree(dir:string):Promise<{staged:number;unstaged:number}|undefined> {
-	await guardGit(dir,new Set(),false,false,'detached');
-	const {stdout}=await gitResult(dir,['status','--porcelain=v1','-z','--no-renames','--untracked-files=all','--ignore-submodules=all']);
+	const {restrictions}=await inspectWorktree(dir,undefined,'detached');
+	const {stdout}=await gitResult(dir,['status','--porcelain=v1','-z','--no-renames','--untracked-files=all','--ignore-submodules=all','--'],
+		{excludeWorktrees:restrictions.map(item=>item.path)});
 	let staged=0,unstaged=0;
 	for(const row of stdout.toString('utf8').split('\0').filter(Boolean)){
+		if(restrictions.some(item=>within(row.slice(3),item.path)))continue;
 		if(row[0]!==' ' && row[0]!=='?')staged++;
 		if(row[1]!==' ')unstaged++;
 	}

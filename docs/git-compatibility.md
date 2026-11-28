@@ -39,7 +39,7 @@
 | 身份 | `user.name`、`user.email` | 从本库 `.git/config` 读取，设置修改也写回本库。桌面按字段继承系统 Git 的有效配置，清空库内覆盖后恢复继承。若 Git 的作者或提交者单独覆盖了预览身份，须在命令行完成本次提交。 |
 | 身份 | `username`、`gitServerPasswordSecret` | 桌面 HTTPS 默认交给系统凭据助手，SSH 使用系统 SSH。可按库和 HTTPS 远端明确选用 SecretStorage 备用凭据。 |
 | 高级 | `limitToVault`、`basePath`、`gitDir` | 边界限制。仓库位置来自已验证的知识库，Git 元数据固定在该库的 `.git`。 |
-| 高级 | `updateSubmodules`、`submoduleRecurseCheckout` | 边界限制。不递归操作嵌套仓库。 |
+| 高级 | `updateSubmodules`、`submoduleRecurseCheckout` | 父库可正常提交笔记，并跳过 Git 已忽略且未跟踪的缓存目录。源代码管理面板会列出未忽略的嵌套仓库，暂存和提交时排除这些路径。父库索引含子模块时，插件提供只读预览。 |
 | 高级 | `gitPath`、`PATHPaths`、`envVars`、重载环境 | 部分对应。桌面使用系统 Git；可在高级设置中指定本机的 Git 可执行文件绝对路径。可重定向仓库的环境变量受限。 |
 | 高级 | `pluginDisabled`、复制调试信息、调试日志 | 部分对应。在本设备暂停知识库 Git 并保留管理器设置入口。可查看包含版本、平台、后端和库数量的只读 JSON，选中后用系统复制命令取用。报告省略原始路径、内容和凭据。 |
 

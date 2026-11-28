@@ -4,28 +4,18 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { gitResult } from './network-native.ts';
 import { applyPatch, structuredPatch, reversePatch } from 'diff';
-import { digest, statIfPresent } from '../fs/vault.ts';
+import { digest } from '../fs/vault.ts';
 import { withIndex } from './index-transaction.ts';
-import { previewVersion } from './versions.ts';
-import { guardGit } from './guard.ts';
+import { previewVersion,stageFiles } from './versions.ts';
+import {inspectWorktree} from './guard.ts';
+import {assertWritablePaths,verifyWorkingFile} from './worktree.ts';
+export {verifyWorkingFile} from './worktree.ts';
 import type { Change, VersionPreview } from './versions.ts';
 
 export type IndexAction = 'stage' | 'unstage';
 
 export function candidates(preview: VersionPreview, action: IndexAction): Change[] {
 	return preview.changes.filter(c => action === 'stage' ? c.work !== c.stage : c.head !== c.stage);
-}
-
-export async function verifyWorkingFile(dir:string,file:string) {
-	if(path.win32.isAbsolute(file) || /[\\:\0]/u.test(file) || file.split('/').some(p=>!p || p==='.' || p==='..' || p.toLowerCase()==='.git')){
-		throw new Error(fromEnglish('Invalid worktree path','工作区路径无效'));
-	}
-	let target=dir;
-	for(const part of file.split('/')){
-		target=path.join(target,part);
-		const stat=await statIfPresent(target);
-		if(stat?.isSymbolicLink() || (stat?.isFile() && stat.nlink!==1))throw new Error(fromEnglish('Linked worktree file: ','工作区文件有外部链接：')+file);
-	}
 }
 
 async function indexEntry(dir:string,file:string){
@@ -45,19 +35,21 @@ export async function changeIndex(dir:string,preview:VersionPreview,action:Index
 }
 
 async function writeIndex(dir:string,preview:VersionPreview,action:IndexAction,files:readonly string[],replacement?:Uint8Array){
-	await publishedPreview(dir,preview);
+	assertWritablePaths((await publishedPreview(dir,preview)).restrictions,files);
 	await withIndex(dir,async(indexFile,locks,publish)=>{
 		const fresh=await publishedPreview(dir,preview,locks);
-		const allowed=new Set(candidates(fresh,action).map(c=>c.file));
-		if(!files.length || files.some(file=>!allowed.has(file)))throw new Error(fromEnglish('Select files from the current preview.','请选择当前预览中的文件。'));
-		const stdin=Buffer.from([...new Set(files)].join('\0')+'\0');
+		assertWritablePaths(fresh.restrictions,files);
+		const selected=new Set(files),items=candidates(fresh,action).filter(item=>selected.has(item.file));
+		if(!items.length || items.length!==selected.size)throw new Error(fromEnglish('Select files from the current preview.','请选择当前预览中的文件。'));
+		const stdin=Buffer.from([...selected].join('\0')+'\0');
+		if(replacement || action==='unstage')for(const file of selected)await verifyWorkingFile(dir,file);
 		if(replacement){
 			const file=files[0]!,entry=await indexEntry(dir,file);
 			if(!entry)throw new Error(fromEnglish('Index entry changed','索引条目已变化'));
 			const oid=(await gitResult(dir,['hash-object','-w','--stdin'],{stdin:replacement})).stdout.toString('ascii').trim();
 			await gitResult(dir,['update-index','--add','--cacheinfo',entry.mode,oid,file],{indexFile});
 		}else if(action==='stage'){
-			await gitResult(dir,['add','-A','--pathspec-from-file=-','--pathspec-file-nul'],{indexFile,stdin});
+			await stageFiles(dir,indexFile,items);
 		}else if(fresh.head){
 			await gitResult(dir,['reset','--quiet','--pathspec-from-file=-','--pathspec-file-nul',fresh.head],{indexFile,stdin});
 		}else{
@@ -82,6 +74,7 @@ export async function fileComparison(dir:string,preview:VersionPreview,file:stri
 		const before=change.head?(await gitResult(dir,['cat-file','blob',fresh.head+':'+file])).stdout:undefined;
 		return {before,after:index};
 	}
+	if(change.work)await verifyWorkingFile(dir,file);
 	const work=change.work?await fs.readFile(path.join(dir,file)):undefined;
 	if(work && digest(work)!==change.fingerprint)throw new Error(fromEnglish('File changed: ','文件已变化：')+file);
 	return {before:index,after:work};
@@ -89,7 +82,7 @@ export async function fileComparison(dir:string,preview:VersionPreview,file:stri
 
 export async function editorIndexBase(dir:string,file:string){
 	await verifyWorkingFile(dir,file);
-	await guardGit(dir);
+	await inspectWorktree(dir);
 	const entry=await indexEntry(dir,file);
 	if(entry)return (await gitResult(dir,['cat-file','blob',entry.oid])).stdout;
 	const check=await gitResult(dir,['check-ignore','--quiet','--',file],{allowedExitCodes:[0,1]});

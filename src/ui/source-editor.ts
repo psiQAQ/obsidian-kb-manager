@@ -8,6 +8,7 @@ import type KnowledgeBaseManager from '../main.ts';
 import { recheck } from '../kb/catalog.ts';
 import { changeIndex, changeIndexHunk, editorIndexBase, fileComparison, reverseWorkHunk, textHunks, verifyWorkingFile } from '../git/index-actions.ts';
 import { previewVersion } from '../git/versions.ts';
+import {assertWritablePaths} from '../git/worktree.ts';
 import { Dialog } from './dialog.ts';
 import { assertGitEnabled,gitDisabled,pluginNotice } from './device.ts';
 import { registerConflictEditor } from './source-conflicts.ts';
@@ -37,6 +38,7 @@ async function act(plugin:KnowledgeBaseManager,action:HunkCommand,editor:Editor,
 	if(!prefs.hunkCommands)throw new Error(t('请在本库编辑器设置中启用差异块命令','Enable hunk commands in this library’s editor settings'));
 	const dir=await plugin.disk.path(lib.location), file=item.path.slice(lib.location.length+1);
 	const preview=await previewVersion(dir);
+	if(action==='stage' || action==='reset')assertWritablePaths(preview.restrictions,[file]);
 	const {before,after}=await fileComparison(dir,preview,file,false);
 	if(!after)throw new Error(t('工作区中没有此文件','The file is missing from the working tree'));
 	const text=decode(after);

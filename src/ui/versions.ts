@@ -8,6 +8,7 @@ import type { Library } from '../kb/catalog.ts';
 import { previewVersion, saveVersion } from '../git/versions.ts';
 import type { CommitMode } from '../git/versions.ts';
 import { candidates } from '../git/index-actions.ts';
+import {commitRestriction,restrictionMessage} from '../git/worktree.ts';
 import { initializeRepository,readCommit } from '../git/repository.ts';
 import { showSourceHistory } from './source-history.ts';
 import { Dialog, V3Dialog, dialogContents } from './dialog.ts';
@@ -42,6 +43,8 @@ export async function versions(plugin: KnowledgeBaseManager, lib: Library, mode:
 	} else {
 		if(lib.identity?.archived)throw new Error(tr('请先恢复此库',"Restore this library first"));
 		const preview=await previewVersion(dir);
+		dialog.lines(preview.restrictions.map(restrictionMessage));
+		if(commitRestriction(preview.restrictions)){dialog.open();return;}
 		if(commitMode!=='smart' && !preview.staged)throw new Error(tr('请先暂存要提交的内容','Stage changes first'));
 		if(commitMode==='amend' && !preview.head)throw new Error(tr('没有可修订的提交','No commit to amend'));
 		const original=commitMode==='amend'?(await readCommit(dir,preview.head)).commit:undefined;

@@ -10,6 +10,7 @@ import {endpoint,address,isSsh} from './network-http.ts';
 import {digest,statIfPresent} from '../fs/vault.ts';
 import {updateConfig} from './network-config.ts';
 import {checkedIdentityArgs} from './identity.ts';
+import {assertWritablePaths,commitRestriction,restrictionMessage,verifyWorkingFile} from './worktree.ts';
 
 export type AuthMode='system'|'fallback';
 export type SyncMethod='ff-only'|'merge'|'rebase';
@@ -40,6 +41,7 @@ export async function localConfig(dir:string){
 }
 export async function remoteState(dir:string) {
  const preview=await previewVersion(dir),branch=refName(preview.branch);
+ assertWritablePaths(preview.restrictions);
  const configFile=path.join(dir,'.git','config'),config=digest(await fs.readFile(configFile));
  const fields=await localConfig(dir);
  const get=(key:string)=>fields.filter(([k])=>k===key).map(([,value])=>value);
@@ -107,7 +109,10 @@ export async function tree(dir:string,oid:string){
  const data=(await gitResult(dir,['ls-tree','-rtz',oid])).stdout;
  const files=new Map<string,string>(),seen=new Set<string>();
  const text=new TextDecoder('utf-8',{fatal:true}).decode(data);
- for(const row of text.split('\0').filter(Boolean)){
+ const rows=text.split('\0').filter(Boolean);
+ const gitlink=rows.find(row=>row.startsWith('160000 commit '));
+ if(gitlink)throw new Error(fromEnglish('Target revision contains an unsupported submodule: ','目标修订含不支持的子模块：')+gitlink.slice(gitlink.indexOf('\t')+1));
+ for(const row of rows){
   const hit=/^(040000 tree|100644 blob|100755 blob) ([a-f0-9]+)\t([\s\S]+)$/u.exec(row);
   if(!hit)throw new Error(fromEnglish('Unsupported target tree entry','目标树包含不支持的条目'));
   const file=hit[3]!,parts=file.split('/');
@@ -122,11 +127,15 @@ export async function tree(dir:string,oid:string){
 }
 export async function changePlan(dir:string,ref:string){
 	const preview=await previewVersion(dir);
+	const blocked=commitRestriction(preview.restrictions);
+	if(blocked)throw new Error(restrictionMessage(blocked));
 	if(preview.changes.length || !preview.head)throw new Error(fromEnglish('Commit or store all changes before switching or pulling.','切换或拉取前请先提交或妥善保存所有变更。'));
 	const oid=await resolveRef(dir,ref);
 	const [before,after]=await Promise.all([tree(dir,preview.head),tree(dir,oid)]);
 	if(['kb.toml','kb-manager.json'].some(name=>before.get(name)!==after.get(name)))throw new Error(fromEnglish('Incoming history changes the knowledge base identity. Review externally.','目标历史会修改知识库身份，请在外部核对。'));
 	const changes=[...new Set([...before.keys(),...after.keys()])].filter(f=>before.get(f)!==after.get(f));
+	assertWritablePaths(preview.restrictions,changes);
+	for(const file of changes)await verifyWorkingFile(dir,file);
 	for(const file of before.keys())if(((await statIfPresent(path.join(dir,file)))?.nlink??1)>1)throw new Error(fromEnglish('Working tree contains a hard link: ','工作区含硬链接：')+file);
 	for(const file of changes)if(!before.has(file)){
 		try {await fs.lstat(path.join(dir,file));}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;throw error;}
@@ -142,15 +151,16 @@ export async function applyChange(dir:string,plan:Awaited<ReturnType<typeof chan
 	if(operation==='switch'){
 		if(!plan.ref.startsWith('refs/heads/'))throw new Error(fromEnglish('Choose a local branch','请选择本地分支'));
 		const branch=refName(plan.ref.slice(11));
-		await (await checkedNative(dir))(['switch','--no-recurse-submodules',branch]);
+		await gitResult(dir,['switch','--no-overwrite-ignore','--no-recurse-submodules',branch]);
 		return;
 	}
 	if(plan.oid===plan.head || await ancestor(dir,plan.oid,plan.head))return;
-	const run=await checkedNative(dir);
 	const needsIdentity=method!=='ff-only' && !await ancestor(dir,plan.head,plan.oid);
+	// Divergent merges and replay can write intermediate paths absent from the tip-to-tip delta.
+	const run=needsIdentity?await checkedNative(dir):(args:string[])=>gitResult(dir,args);
 	const overrides=needsIdentity?await checkedIdentityArgs(dir,fresh.identity):[];
 	if(method==='rebase')await run([...overrides,'rebase','--no-autostash',plan.oid]);
-	else await run([...overrides,'merge','--no-edit',method==='ff-only'?'--ff-only':'--ff',
+	else await run([...overrides,'merge','--no-overwrite-ignore','--no-edit',method==='ff-only'?'--ff-only':'--ff',
 		...(method==='merge' && strategy!=='none'?['-X',strategy]:[]),plan.oid]);
 }
 

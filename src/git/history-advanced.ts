@@ -4,7 +4,8 @@ import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {digest,statIfPresent} from '../fs/vault.ts';
 import {tr} from '../i18n.ts';
-import {guardGit} from './guard.ts';
+import {guardGit,inspectWorktree} from './guard.ts';
+import {assertWritablePaths,verifyWorkingFile,within} from './worktree.ts';
 import {activeOperation,checkGraphPaths,recoveryState,writableGraphPath} from './graph-recovery.ts';
 import {checkedIdentityArgs,readRepositoryIdentity} from './identity.ts';
 import {assertPrivateManifestHistory,assertPrivateManifestTree} from './manifest-privacy.ts';
@@ -22,7 +23,6 @@ export interface AdvancedRequest {
 }
 const stale=()=>new Error(tr('仓库或操作目标已变化，请重新预览','Repository or target changed. Preview again.'));
 const dirty=()=>new Error(tr('请先提交或储藏当前改动','Commit or stash your changes first'));
-const list=async(dir:string,args:string[])=>fields((await gitResult(dir,args)).stdout);
 const stagedTreeCheck=async(dir:string)=>assertPrivateManifestTree(dir,(await gitResult(dir,['write-tree'])).stdout.toString().trim());
 
 export async function advancedPreview(dir:string,request:AdvancedRequest,credentials?:Credentials){
@@ -30,7 +30,12 @@ export async function advancedPreview(dir:string,request:AdvancedRequest,credent
 	const op=await activeOperation(dir);
 	const recovering=['continue','abort','resolve'].includes(action);
 	if(recovering && !op)throw stale();
-	const branch=await guardGit(dir,new Set(),false,'resolved',recovering?op:action==='attach'?'detached':undefined);
+	const graphState=recovering?op:action==='attach'?'detached':undefined;
+	const scoped=['restore','detach','attach','hard','mixed','soft','clean'].includes(action)
+		?await inspectWorktree(dir,undefined,graphState,'resolved'):undefined;
+	const branch=scoped?.branch??await guardGit(dir,new Set(),false,'resolved',graphState);
+	const restrictions=scoped?.restrictions??[];
+	assertWritablePaths(restrictions);
 	const head=await headOid(dir);
 	if(!head)throw new Error(tr('知识库尚无提交','The library has no commits'));
 	if(oid && !/^[0-9a-f]{40}$/u.test(oid))throw new Error('Invalid commit');
@@ -49,9 +54,12 @@ export async function advancedPreview(dir:string,request:AdvancedRequest,credent
 			unstaged:await read([...diff,'--']),
 		};
 	});
-	const changed=[...new Set([...tracked,...staged,...unstaged,...untracked])].sort();
+	const ordinaryUntracked=untracked.filter(file=>!restrictions.some(item=>within(file,item.path)));
+	const changed=[...new Set([...tracked,...staged,...unstaged,...ordinaryUntracked])].sort();
 	const bytes:string[]=[];
 	for(const name of changed){
+		assertWritablePaths(restrictions,[name]);
+		await verifyWorkingFile(dir,name);
 		const full=join(dir,name),stat=await statIfPresent(full);
 		if(stat && !stat.isFile())throw new Error('Unexpected working path: '+name);
 		const hash=createHash('sha256');
@@ -64,7 +72,7 @@ export async function advancedPreview(dir:string,request:AdvancedRequest,credent
 	let remoteOid='',route='',recoveryDigest='';
 	if(['cherry-pick','revert','drop','detach','attach'].includes(action) && changed.length)throw dirty();
 	if(action==='clean'){
-		for(const name of untracked)if(writableGraphPath(name) && !/^(?:checks\/|kb-template\.json$)/iu.test(name))paths.add(name);
+		for(const name of ordinaryUntracked)if(writableGraphPath(name) && !/^(?:checks\/|kb-template\.json$)/iu.test(name))paths.add(name);
 		if(!paths.size)throw new Error(tr('没有可清理的未跟踪文件','No eligible untracked files'));
 	}else if(recovering && op){
 		const state=await recoveryState(dir,op);
@@ -125,13 +133,16 @@ export async function advancedPreview(dir:string,request:AdvancedRequest,credent
 			}
 		}
 	}
+	assertWritablePaths(restrictions,paths);
 	await checkGraphPaths(dir,paths);
 	if(!['clean','soft','mixed','force-push','resolve'].includes(action)){
 		// Git may overwrite an ignored path during checkout/reset. Never include those files implicitly.
-		const ignored=await list(dir,['ls-files','--others','--ignored','--exclude-standard','-z']);
-		const protectedFiles=new Set(ignored.map(p=>p.toLowerCase()));
-		for(const name of paths){
-			if(protectedFiles.has(name.toLowerCase()))throw new Error(tr('操作会覆盖忽略的文件','Operation would overwrite an ignored file')+' · '+name);
+		const existing:string[]=[];
+		for(const name of paths)if(await statIfPresent(join(dir,name)))existing.push('./'+name);
+		if(existing.length){
+			const result=await gitResult(dir,['check-ignore','--stdin','-z'],{stdin:existing.join('\0')+'\0',allowedExitCodes:[0,1]});
+			const blocked=fields(result.stdout)[0];
+			if(blocked)throw new Error(tr('操作会覆盖忽略的文件','Operation would overwrite an ignored file')+' · '+blocked);
 		}
 	}
 	if(!['clean','restore','force-push','resolve'].includes(action))refs.unshift(branch==='HEAD' || action==='detach' || action==='attach'?'HEAD':'refs/heads/'+branch);
@@ -162,8 +173,8 @@ export async function applyAdvanced(dir:string,plan:Awaited<ReturnType<typeof ad
 		case 'clean': await run(['clean','-f','--',...plan.paths]);break;
 		case 'soft':case 'mixed':case 'hard': await run(['reset','--'+action,'--no-recurse-submodules',oid!]);break;
 		case 'restore':await run(['restore','--staged','--worktree','--source='+oid,'--',file!]);break;
-		case 'detach':await run(['switch','--detach','--no-recurse-submodules',oid!]);break;
-		case 'attach':await run(['switch','--no-recurse-submodules',refName(ref!.slice(11))]);break;
+		case 'detach':await run(['switch','--no-overwrite-ignore','--detach','--no-recurse-submodules',oid!]);break;
+		case 'attach':await run(['switch','--no-overwrite-ignore','--no-recurse-submodules',refName(ref!.slice(11))]);break;
 		case 'drop':{
 			const {commit}=await readCommit(dir,oid!);
 			await run(['rebase','--no-autostash','--onto',commit.parent[0]!,oid!]);break;

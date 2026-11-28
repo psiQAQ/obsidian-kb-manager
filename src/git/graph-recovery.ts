@@ -5,6 +5,7 @@ import {tr} from '../i18n.ts';
 import {refName,tree} from './network.ts';
 import {fields} from './repository.ts';
 import {gitResult} from './network-native.ts';
+import {verifyWorkingFile} from './worktree.ts';
 
 export type Operation = 'cherry-pick'|'revert'|'merge'|'rebase';
 const markers = {'cherry-pick':'CHERRY_PICK_HEAD',revert:'REVERT_HEAD',merge:'MERGE_HEAD',rebase:'rebase-merge'} as const;
@@ -21,8 +22,7 @@ export function writableGraphPath(file:string){
 export async function checkGraphPaths(dir:string,files:Iterable<string>){
 	for(const file of files){
 		if(!writableGraphPath(file))throw new Error(tr('操作涉及知识库管理路径','Operation touches a managed path')+' · '+file);
-		const stat=await statIfPresent(join(dir,file));
-		if(stat && (!stat.isFile() || stat.nlink!==1))throw new Error(tr('文件不是独立普通文件','Expected an ordinary unlinked file')+' · '+file);
+		await verifyWorkingFile(dir,file);
 	}
 }
 

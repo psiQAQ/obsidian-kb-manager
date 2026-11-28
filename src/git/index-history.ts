@@ -4,7 +4,9 @@ import type {Stats} from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import {statIfPresent} from '../fs/paths.ts';
-import {guardGit} from './guard.ts';
+import {guardGit,inspectWorktree} from './guard.ts';
+import {restrictionMessage,within} from './worktree.ts';
+import type {RestrictedPath} from './worktree.ts';
 import {gitResult} from './network-native.ts';
 import {fields,headOid,readCommit} from './repository.ts';
 import {withIndexCopy} from './index-transaction.ts';
@@ -99,6 +101,7 @@ async function readWorkingFile<T>(dir:string,file:string,read:(handle:fs.FileHan
 		const stat=await statIfPresent(target);
 		if(stat?.isSymbolicLink())throw new Error(fromEnglish('Linked history file: ','历史文件路径含链接：')+file);
 		if(!stat?.isDirectory())return undefined;
+		if(await statIfPresent(path.join(target,'.git')))throw new Error(restrictionMessage({kind:'nested',path:path.relative(dir,target)}));
 	}
 	target=path.join(target,parts.at(-1)!);
 	const previous=await statIfPresent(target);
@@ -134,13 +137,15 @@ async function workingVersion(dir:string,entry:FileVersion,normalize=false) {
 const options=['--raw','--no-abbrev','--no-ext-diff','--no-textconv','--find-renames','-z'];
 const treeish=(side:CommittedSide)=>side.kind==='commit'?side.oid:emptyTree;
 
-async function workingDeltas(dir:string,before:CommittedSide,purpose:'comparison'|'successor'='comparison') {
+async function workingDeltas(dir:string,before:CommittedSide,restrictions:RestrictedPath[],purpose:'comparison'|'successor'='comparison') {
 	const compare=purpose==='comparison';
 	const {deltas,extras,recreatedStats}=await withIndexCopy(dir,async indexFile=>{
-		const raw=await gitResult(dir,['-c','diff.autoRefreshIndex=true','diff',...options,
-			...(compare?['--numstat']:[]),treeish(before),'--'],{indexFile});
-		const untracked=await gitResult(dir,['ls-files','--others','--exclude-standard','-z'],{indexFile});
-		const deltas=parseDeltas(raw.stdout,compare),extras=new Set(fields(untracked.stdout));
+		const readOptions={indexFile,excludeWorktrees:restrictions.map(item=>item.path)};
+		const raw=await gitResult(dir,['-c','diff.autoRefreshIndex=true','diff','--ignore-submodules=all',...options,
+			...(compare?['--numstat']:[]),treeish(before),'--'],readOptions);
+		const untracked=await gitResult(dir,['ls-files','--others','--exclude-standard','-z','--'],readOptions);
+		const visible=(file:string)=>!restrictions.some(item=>within(file,item.path));
+		const deltas=parseDeltas(raw.stdout,compare).filter(delta=>visible(delta.file)),extras=new Set(fields(untracked.stdout).filter(visible));
 		if(!compare)return {deltas,extras};
 		const restored=deltas.flatMap(delta=>delta.before && extras.has(delta.before.file)?[delta.before]:[]);
 		if(!restored.length)return {deltas,extras};
@@ -148,7 +153,7 @@ async function workingDeltas(dir:string,before:CommittedSide,purpose:'comparison
 		// Seed its old entry in the private index so Git counts the change against the working file.
 		const stdin=restored.map(file=>file.mode+' '+file.oid+'\t'+file.file+'\0').join('');
 		await gitResult(dir,['update-index','-z','--index-info'],{indexFile,stdin});
-		const {stdout}=await gitResult(dir,['diff','--numstat','--no-renames','--no-ext-diff','--no-textconv','-z',treeish(before),'--'],{indexFile});
+		const {stdout}=await gitResult(dir,['diff','--ignore-submodules=all','--numstat','--no-renames','--no-ext-diff','--no-textconv','-z',treeish(before),'--'],readOptions);
 		return {deltas,extras,recreatedStats:readNumstat(fields(stdout),0)};
 	});
 	const files=new Map<string,HistoryFile>();
@@ -207,11 +212,12 @@ async function requireCommitSide(dir:string,side:HistorySide) {
 
 export async function compareHistory(dir:string,before:HistorySide,after:HistorySide):Promise<HistoryFile[]> {
 	const working=before.kind==='working' || after.kind==='working';
-	await guardGit(dir,new Set(),!working,false,'detached');
+	const restrictions=working?(await inspectWorktree(dir,undefined,'detached')).restrictions:[];
+	if(!working)await guardGit(dir,undefined,true);
 	await Promise.all([requireCommitSide(dir,before),requireCommitSide(dir,after)]);
 	let files:HistoryFile[];
-	if(before.kind==='working')files=after.kind==='working'?[]:(await workingDeltas(dir,after)).map(reverseDelta);
-	else if(after.kind==='working')files=await workingDeltas(dir,before);
+	if(before.kind==='working')files=after.kind==='working'?[]:(await workingDeltas(dir,after,restrictions)).map(reverseDelta);
+	else if(after.kind==='working')files=await workingDeltas(dir,before,restrictions);
 	else files=parseDeltas((await gitResult(dir,['diff-tree','--no-commit-id','-r',...options,'--numstat',treeish(before),treeish(after),'--'])).stdout,true);
 	return files.sort((a,b)=>Buffer.compare(Buffer.from(a.file),Buffer.from(b.file)));
 }
@@ -318,13 +324,13 @@ async function committedSuccessor(dir:string,oid:string,file:string,head:string)
 
 export async function currentHistoryPath(dir:string,oid:string,file:string) {
 	requireFile(file);
-	await guardGit(dir,new Set(),false,false,'detached');
+	const {restrictions}=await inspectWorktree(dir,undefined,'detached');
 	await requireCommitSide(dir,{kind:'commit',oid});
 	const head=await headOid(dir);
 	if(!head || !await treeFile(dir,oid,file))return undefined;
 	const tracked=oid===head?file:await committedSuccessor(dir,oid,file,head);
 	if(!tracked)return undefined;
-	const changes=await workingDeltas(dir,{kind:'commit',oid:head},'successor');
+	const changes=await workingDeltas(dir,{kind:'commit',oid:head},restrictions,'successor');
 	const direct=changes.find(change=>change.before?.file===tracked && change.status!=='C');
 	if(direct?.before){
 		// Inspect possible working successors without allowing Git's pairing order to choose between exact matches.
@@ -341,7 +347,13 @@ export async function currentHistoryPath(dir:string,oid:string,file:string) {
 }
 
 export async function compareHistoryFile(dir:string,before:HistorySide,after:HistorySide,file:string,oldFile=file) {
-	await guardGit(dir,new Set(),before.kind!=='working' && after.kind!=='working',false,'detached');
+	if(before.kind==='working' || after.kind==='working'){
+		const {restrictions}=await inspectWorktree(dir,undefined,'detached');
+		for(const [side,name] of [[before,oldFile],[after,file]] as const){
+			const blocked=side.kind==='working' && restrictions.find(item=>within(name,item.path));
+			if(blocked)throw new Error(restrictionMessage(blocked));
+		}
+	}else await guardGit(dir,undefined,true);
 	await Promise.all([requireCommitSide(dir,before),requireCommitSide(dir,after)]);
 	const [left,right]=await Promise.all([historyContent(dir,before,oldFile),historyContent(dir,after,file)]);
 	if(!left && !right)throw new Error(fromEnglish('File not found in this comparison.','在本次比较中找不到文件。'));

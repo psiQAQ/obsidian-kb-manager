@@ -3,7 +3,8 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import {createHash} from 'node:crypto';
 import {findLocalExecutable} from '../fs/local-executable.ts';
-import {guardGit} from './guard.ts';
+import {guardGit,inspectWorktree} from './guard.ts';
+import {verifyWorkingFile} from './worktree.ts';
 import {fromEnglish,tr} from '../i18n.ts';
 
 let configured='';
@@ -70,8 +71,18 @@ export async function probeGitExecutable(value=configured){
 
 const allowedConfig=/^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|symlinks|precomposeunicode|autocrlf|safecrlf|eol|quotepath)|(?:user|author|committer)\.(name|email)|remote\.[\w.-]+\.(url|pushurl|fetch)|branch\..+\.(remote|merge|rebase|description)|init\.defaultbranch)$/iu;
 const checkedConfigs=new Map<string,string>();
+// These commands can inspect parent data in a normally registered submodule repository.
+// Commands reading the working tree must explicitly suppress submodule inspection.
+function readsParentOnly(args:string[]){
+	const command=args[0]==='-c' && args[1]==='diff.autoRefreshIndex=true'?args[2]:args[0];
+	return ['rev-parse','rev-list','cat-file','ls-tree','ls-files','for-each-ref','log','diff-tree','check-ignore','blame'].includes(command??'')
+		|| command==='hash-object' && args[1]==='--stdin' && args.length===3 && args[2]?.startsWith('--path=')
+		|| command==='stash' && args[1]==='list'
+		|| (command==='status' || command==='diff') && (args.includes('--ignore-submodules=all') || args.includes('--cached'));
+}
 export interface RunOptions{
 	stdin?:Uint8Array|string; indexFile?:string; allowedExitCodes?:number[];
+	excludeWorktrees?:readonly string[];
 	author?:{name:string;email:string;date:string};
 	network?:{url:string;basic?:string};
 	vaultRoot?:string;
@@ -94,6 +105,12 @@ export async function gitResult(dir:string|undefined,args:string[],options:RunOp
 		}
 	}
 	if(args[0]==='check-ignore')delete env.GIT_LITERAL_PATHSPECS;
+	if(options.excludeWorktrees?.length){
+		// This interface accepts only an empty pathspec. Every supplied name remains literal.
+		if(args.at(-1)!=='--')throw new Error('Expected an empty Git pathspec');
+		delete env.GIT_LITERAL_PATHSPECS;
+		args=[...args,...options.excludeWorktrees.map(file=>':(top,exclude,literal)'+file)];
+	}
 	const base=dir?['--git-dir='+path.join(dir,'.git'),'--work-tree='+dir]:[];
 	if(dir){
 		const gd=path.join(dir,'.git'),file=path.join(gd,'config');
@@ -104,12 +121,14 @@ export async function gitResult(dir:string|undefined,args:string[],options:RunOp
 		if(stat && (!stat.isFile() || stat.nlink!==1))throw new Error(tr('Git 配置不是独立普通文件','Git config is not a standalone regular file'));
 		if(stat && !identityQuery){
 			const bytes=await fs.readFile(file),fingerprint=createHash('sha256').update(bytes).digest('hex');
-			if(checkedConfigs.get(file)!==fingerprint){
+			const inspection=readsParentOnly(args),cacheKey=file+(inspection?'\0read':'');
+			if(checkedConfigs.get(cacheKey)!==fingerprint){
 				const result=await execute(binary,[...base,...defaults,'config','--file','-','--no-includes','--null','--name-only','--list'],cwd,env,bytes,undefined,options.signal,options.historyRead);
-				for(const key of result.stdout.toString().split('\0').filter(Boolean))if(!allowedConfig.test(key))
+				for(const key of result.stdout.toString().split('\0').filter(Boolean))if(!allowedConfig.test(key) &&
+					!(inspection && /^submodule\.(?:active|.+\.(?:url|active))$/iu.test(key)))
 					throw new Error(tr('此库包含需要手动核对的 Git 配置','This repository has Git configuration that needs manual review'));
 				if(checkedConfigs.size>=128)checkedConfigs.clear();
-				checkedConfigs.set(file,fingerprint);
+				checkedConfigs.set(cacheKey,fingerprint);
 			}
 		}
 	}
@@ -154,8 +173,9 @@ export async function checkedNative(dir:string,merging:boolean|'resolved'=false)
 export async function blameLine(dir:string,file:string,line:number){
 	if(!Number.isSafeInteger(line)||line<1 || path.isAbsolute(file) || /[\\:\0]/u.test(file) ||
 		file.split('/').some(p=>!p || p==='.' || p==='..' || p.toLowerCase()==='.git')) throw new Error(fromEnglish('Invalid file or line','文件或行号无效'));
-	const run=await checkedNative(dir);
-	const raw=await run(['blame','--line-porcelain','-L',line+','+line,'--',file]);
+	await inspectWorktree(dir,undefined,'detached');
+	await verifyWorkingFile(dir,file);
+	const raw=(await gitResult(dir,['blame','--line-porcelain','-L',line+','+line,'--',file])).stdout.toString();
 	const value=(name:string)=>raw.split('\n').find(s=>s.startsWith(name+' '))?.slice(name.length+1) ?? '';
 	return {oid:raw.slice(0,40),author:value('author'),timestamp:Number(value('author-time')),summary:value('summary')};
 }

@@ -6,6 +6,8 @@ import type KnowledgeBaseManager from '../main.ts';
 import { discover, recheck } from '../kb/catalog.ts';
 import { statIfPresent } from '../fs/vault.ts';
 import { previewVersion } from '../git/versions.ts';
+import {assertWritablePaths} from '../git/worktree.ts';
+import {inspectWorktree} from '../git/guard.ts';
 import { candidates, changeIndex } from '../git/index-actions.ts';
 import { remoteState } from '../git/network.ts';
 import { Dialog } from './dialog.ts';
@@ -63,6 +65,7 @@ async function fileAction(plugin:KnowledgeBaseManager, action:typeof commands[nu
 		dialog.open();return;
 	}
 	if(lib.identity.archived)throw new Error(tr('已归档的知识库只读','Archived libraries are read-only'));
+	assertWritablePaths(preview.restrictions,[file]);
 	if(action==='stage-current-file' || action==='unstage-current-file'){
 		const op=action==='stage-current-file'?'stage':'unstage';
 		const entry=candidates(preview,op).find(c=>c.file===file);
@@ -96,6 +99,7 @@ async function fileAction(plugin:KnowledgeBaseManager, action:typeof commands[nu
 		changeActions(confirmation.contentEl,[{label:tr('保存本库忽略规则','Save library ignore rules'),primary:true,run:async()=>{
 			await plugin.exclusiveGit(lib.location,async()=>{
 				await recheck(plugin.disk,plugin.config,lib);
+				assertWritablePaths((await inspectWorktree(dir)).restrictions,[file]);
 				if(await read()!==before)throw new Error(tr('忽略规则已变化，请重新预览','Ignore rules changed. Preview again.'));
 				if(before===undefined)await fs.writeFile(filename,approved,{flag:'wx'});
 				else await plugin.app.vault.adapter.process(lib.location+'/.gitignore',text=>{

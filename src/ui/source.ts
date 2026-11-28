@@ -7,6 +7,7 @@ import type KnowledgeBaseManager from '../main.ts';
 import type { Library } from '../kb/catalog.ts';
 import { recheck } from '../kb/catalog.ts';
 import { previewVersion } from '../git/versions.ts';
+import {restrictionMessage} from '../git/worktree.ts';
 import type { VersionPreview } from '../git/versions.ts';
 import { candidates, changeIndex, fileComparison, verifyWorkingFile } from '../git/index-actions.ts';
 import type { IndexAction } from '../git/index-actions.ts';
@@ -40,7 +41,7 @@ export async function sourcePanel(plugin:KnowledgeBaseManager,lib:Library,el:HTM
 	}
 	const id=lib.identity.id;
 	const pref=plugin.preferences(id);
-	const readonly=lib.identity.archived || Object.values(plugin.moves).some(m=>m.phase!=='complete' && (m.source===lib.location || m.destination===lib.location));
+	let readonly=lib.identity.archived || Object.values(plugin.moves).some(m=>m.phase!=='complete' && (m.source===lib.location || m.destination===lib.location));
 	const active=()=>!signal?.aborted && el.isConnected;
 	const run=(action:()=>Promise<void>)=>()=>{if(active())void action().catch(error=>pluginNotice(plugin,'error',String(error),id,8000));};
 	const toolbar=el.createDiv({cls:'kb-workspace-actions'});
@@ -81,6 +82,8 @@ export async function sourcePanel(plugin:KnowledgeBaseManager,lib:Library,el:HTM
 	const meta=el.createEl('p',{cls:'kb-workspace-meta',text:t('分支','Branch')+' · '+preview.branch+' · '+(preview.head.slice(0,10)||t('尚无提交','No commits yet'))});
 	el.prepend(meta);
 	if(readonly)el.createEl('p',{text:t('此知识库当前只读','This library is currently read-only')});
+	for(const item of preview.restrictions)el.createEl('p',{text:restrictionMessage(item)});
+	readonly ||= preview.restrictions.some(item=>item.kind==='submodule');
 	const compose=el.createDiv({cls:'kb-workspace-commit'});
 	if(!readonly){
 		const commitFiles=preview.staged ? candidates(preview,'unstage') : preview.changes;
