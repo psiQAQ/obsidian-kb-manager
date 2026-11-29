@@ -69,7 +69,7 @@ export async function probeGitExecutable(value=configured){
 	return version;
 }
 
-const allowedConfig=/^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|symlinks|precomposeunicode|autocrlf|safecrlf|eol|quotepath)|(?:user|author|committer)\.(name|email)|remote\.[\w.-]+\.(url|pushurl|fetch)|branch\..+\.(remote|merge|rebase|description)|init\.defaultbranch)$/iu;
+const allowedConfig=/^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|symlinks|precomposeunicode|autocrlf|safecrlf|eol|quotepath)|(?:user|author|committer)\.(name|email)|remote\.[\w.-]+\.(url|pushurl|fetch)|branch\..+\.(remote|merge|rebase|description|vscode-merge-base)|init\.defaultbranch)$/iu;
 const checkedConfigs=new Map<string,string>();
 // These commands can inspect parent data in a normally registered submodule repository.
 // Commands reading the working tree must explicitly suppress submodule inspection.

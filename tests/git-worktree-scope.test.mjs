@@ -7,7 +7,7 @@ import {previewVersion,saveVersion,history} from '../src/git/versions.ts';
 import {changeIndex,fileComparison} from '../src/git/index-actions.ts';
 import {changePlan,applyChange} from '../src/git/network.ts';
 import {advancedPreview,applyAdvanced} from '../src/git/history-advanced.ts';
-import {historyWorktree} from '../src/git/history-graph.ts';
+import {historyWorktree,readGraphPage,snapshotHistory} from '../src/git/history-graph.ts';
 import {compareHistory} from '../src/git/index-history.ts';
 import {vaultDisk} from './fixtures/vault-disk.mjs';
 import {defaults,discover,newIdentity,writeIdentity} from '../src/kb/catalog.ts';
@@ -36,6 +36,25 @@ async function childState(dir){
 	return [git(dir,'rev-parse','HEAD'),await fs.readFile(path.join(dir,'.git/index')),
 		git(dir,'status','--porcelain=v1'),await fs.readFile(path.join(dir,'note.md'))];
 }
+
+test('VS Code merge-base metadata allows change and history previews while other keys still require review',async t=>{
+	const dir=await fixture(t),head=git(dir,'rev-parse','HEAD');
+	git(dir,'config','branch.main.vscode-merge-base','origin/main');
+	git(dir,'config','branch.topic/notes.vscode-merge-base','origin/main');
+	assert.deepEqual(files(await previewVersion(dir)),[]);
+	await write(dir,'note.md','edited note\n');
+	assert.deepEqual(files(await previewVersion(dir)),['note.md']);
+	const snapshot=await snapshotHistory(dir);
+	assert.equal(snapshot.head,head);
+	assert.equal((await readGraphPage(dir,snapshot.tips,0,5))[0].oid,head);
+	for(const key of ['branch.main.vscode-other','branch.main.mergeoptions','core.hookspath']){
+		git(dir,'config',key,'unknown');
+		const review=/手动核对的 Git 配置|Git configuration that needs manual review/u;
+		await assert.rejects(previewVersion(dir),review);
+		await assert.rejects(snapshotHistory(dir),review);
+		git(dir,'config','--unset',key);
+	}
+});
 
 test('ignored repository stays untouched through preview, staging and commit',async t=>{
 	const vault=await fixture(t),dir=path.join(vault,'Notes'),disk=vaultDisk(vault,'.test-config');
