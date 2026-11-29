@@ -22,6 +22,21 @@ node scripts/desktop-qa/workflows.mjs . <source-commit> all
 
 The workflow creates two libraries in an isolated Vault, changes shared settings and Git state, and checks cancellation, diagnostic history, Templater expansion, template update conflicts, selected references during a move, and manager layout. Each run saves its observations and the host version in `workflows.json` alongside the process receipts. The external Git scenario sends a focus event to the native app renderer after staging and committing through Git.
 
+## Source control with an ignored nested repository
+
+With Node.js 24, Git and Obsidian for Windows installed, run from the repository root against a production build. To test a release, replace `.` with a directory containing its `main.js`, `manifest.json` and `styles.css`, and pass the release's source commit.
+
+```powershell
+npm run build
+node scripts/desktop-qa/source-control.mjs . (git rev-parse HEAD)
+```
+
+The test opens a fresh Vault containing a clean parent repository with `branch.main.vscode-merge-base` set. Its ignored cache contains an independent repository with staged, unstaged and untracked content. The test edits one note, opens its diff, stages the note and confirms the commit through the source control panel. It compares the history panel with native Git and checks the child's working files and Git metadata after staging and again after Obsidian exits.
+
+Each run prints the path to its `source-control.json` under `.tmp/plugin-improvement-qa/source-control-*`. A passing report records the panel paths, the removed and added lines, the two expected history entries and the child repository check. A failed assertion exits nonzero.
+
+## Native Bases
+
 Run the native Bases regression with a production build.
 
 ```powershell

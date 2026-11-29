@@ -239,15 +239,16 @@ export async function launchDesktop(fixture, executable, receipt = 'process') {
 	}
 }
 
-export async function trustFixture(desktop) {
-	await until(() => desktop.evaluate(id => {
-		if (window.app?.plugins?.plugins?.[id]) return true;
+export async function trustFixture(desktop, { requireTrustPrompt = false } = {}) {
+	await until(() => desktop.evaluate((id, requirePrompt) => {
 		const trust = [...document.querySelectorAll('.modal.mod-trust-folder button')]
 			.find(button => /^(Trust author and enable plugins|信任仓库作者并启用插件)$/iu.test(button.textContent.trim()));
 		if (trust && !window.kbFixtureTrustClicked) {
 			window.kbFixtureTrustClicked = true;
 			trust.click();
 		}
-	}, pluginId), 'synthetic Vault trust dialog and plugin load');
+		return !trust && (!requirePrompt || window.kbFixtureTrustClicked) &&
+			!!window.app?.commands?.commands[id + ':open-manager'];
+	}, pluginId, requireTrustPrompt), 'synthetic Vault trust dialog and plugin load');
 	await desktop.evaluate(() => { window.app.setting.close(); });
 }
