@@ -6,7 +6,7 @@ Keep research, reading notes and project work in one Obsidian vault. Each librar
 
 ## Install on desktop
 
-Version `3.5.1` requires Obsidian desktop `1.15.1` or later. Install system Git for repository operations. The desktop plugin can run its bundled general checks on its own. Template-specific checks, approved edits to general rules and the offline CLI also require Node.js on your system `PATH`.
+Version `3.5.2` requires Obsidian desktop `1.15.1` or later. Install system Git for repository operations. The desktop plugin can run its bundled general checks on its own. Template-specific checks, approved edits to general rules and the offline CLI also require Node.js on your system `PATH`.
 
 In **Settings → Community plugins → Browse**, search for **Knowledge Base Manager**, then select **Install** and **Enable**. You can also open the plugin from the [Obsidian community directory](https://community.obsidian.md/plugins/knowledge-base-manager).
 
