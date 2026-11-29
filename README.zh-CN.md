@@ -6,7 +6,7 @@
 
 ## 桌面端安装
 
-`3.5.2` 适用于 Obsidian 桌面版 `1.15.1` 及以上。建库和 Git 操作需要系统 Git。桌面插件可以直接运行随版通用规则。运行模板专项、已授权的自定义通用规则或离线命令时，还需要能从系统 `PATH` 找到 Node.js。
+`3.5.3` 适用于 Obsidian 桌面版 `1.15.1` 及以上。建库和 Git 操作需要系统 Git。桌面插件可以直接运行随版通用规则。运行模板专项、已授权的自定义通用规则或离线命令时，还需要能从系统 `PATH` 找到 Node.js。
 
 在 **设置 → 第三方插件 → 浏览** 中搜索 **Knowledge Base Manager**，依次选择 **安装** 和 **启用**。也可从 [Obsidian 官方插件目录](https://community.obsidian.md/plugins/knowledge-base-manager) 直接打开。
 
